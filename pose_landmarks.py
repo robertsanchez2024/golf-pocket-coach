@@ -45,6 +45,25 @@ SPINE_TILT_RANGE = (3, 10)   # Trail shoulder lower; lateral tilt at address
 HIP_HINGE_RANGE = (30, 45)   # Forward bend from vertical; best from down-the-line view
 
 
+class GolferLandmarks:
+    def __init__(self, landmarks):
+        lm = landmarks
+        P = mp.solutions.pose.PoseLandmark
+
+        self.left_shoulder  = lm[P.LEFT_SHOULDER]
+        self.right_shoulder = lm[P.RIGHT_SHOULDER]
+        self.left_hip       = lm[P.LEFT_HIP]
+        self.right_hip      = lm[P.RIGHT_HIP]
+        self.left_knee      = lm[P.LEFT_KNEE]
+        self.right_knee     = lm[P.RIGHT_KNEE]
+        self.left_ankle     = lm[P.LEFT_ANKLE]
+        self.right_ankle    = lm[P.RIGHT_ANKLE]
+        self.left_elbow     = lm[P.LEFT_ELBOW]
+        self.right_elbow    = lm[P.RIGHT_ELBOW]
+        self.left_wrist     = lm[P.LEFT_WRIST]
+        self.right_wrist    = lm[P.RIGHT_WRIST]
+
+
 class PoseLandmarkExtractor:
     def __init__(self, video_path: str):
         self.video_path = video_path
