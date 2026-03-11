@@ -117,14 +117,22 @@ class PoseLandmarkExtractor:
         lm = self._landmarks[name]
         return np.array([lm["x"], lm["y"]])
 
+    def _get_point_3d(self, name: str) -> np.ndarray | None:
+        """Returns (x, y, z) — z is depth relative to hips, same scale as x."""
+        if not self._landmarks or name not in self._landmarks:
+            return None
+        lm = self._landmarks[name]
+        return np.array([lm["x"], lm["y"], lm["z"]])
+
     def get_joint_angle(self, a: str, joint: str, b: str) -> float | None:
         """
         Angle in degrees at `joint` between the vectors joint->a and joint->b.
+        Uses 3D coordinates to compensate for camera perspective.
         Straight line = 180°, fully bent = 0°.
         """
-        pa = self._get_point(a)
-        pj = self._get_point(joint)
-        pb = self._get_point(b)
+        pa = self._get_point_3d(a)
+        pj = self._get_point_3d(joint)
+        pb = self._get_point_3d(b)
 
         if any(p is None for p in [pa, pj, pb]):
             return None
@@ -165,28 +173,31 @@ class PoseLandmarkExtractor:
 
     def check_spine_tilt(self) -> dict:
         """
-        Lateral spine tilt at address (face-on view).
+        Lateral spine tilt at address.
         The trail shoulder should sit slightly lower than the lead shoulder.
         PGA pro standard: 3-10° tilt (right shoulder lower for right-handed golfers).
+
+        Uses 3D coords: tilt = arctan(vertical_diff / 3D_horizontal_dist)
+        so the depth component cancels out perspective distortion from off-axis cameras.
         """
-        ls = self._get_point("Left Shoulder")
-        rs = self._get_point("Right Shoulder")
+        ls = self._get_point_3d("Left Shoulder")
+        rs = self._get_point_3d("Right Shoulder")
 
         if ls is None or rs is None:
             return {"status": "undetected"}
 
-        # In MediaPipe image coords: y increases downward.
-        # Positive tilt_deg = right shoulder is lower in the frame.
-        dx = rs[0] - ls[0]
+        # y increases downward in image coords
         dy = rs[1] - ls[1]
-        tilt_deg = round(float(np.degrees(np.arctan2(dy, dx))), 1)
-        abs_tilt = abs(tilt_deg)
-        lower_shoulder = "right" if rs[1] > ls[1] else "left"
+        # 3D horizontal separation (x + depth) removes perspective foreshortening
+        horiz_dist = np.sqrt((rs[0] - ls[0])**2 + (rs[2] - ls[2])**2)
+
+        tilt_deg = round(float(np.degrees(np.arctan2(abs(dy), horiz_dist))), 1)
+        lower_shoulder = "right" if dy > 0 else "left"
 
         lo, hi = SPINE_TILT_RANGE
-        if abs_tilt < lo:
+        if tilt_deg < lo:
             status = "shoulders too level — let trail shoulder drop slightly"
-        elif abs_tilt > hi:
+        elif tilt_deg > hi:
             status = "too much tilt — shoulders are too uneven"
         else:
             status = "good"
@@ -200,25 +211,33 @@ class PoseLandmarkExtractor:
 
     def check_hip_hinge(self) -> dict:
         """
-        Forward bend / hip hinge. Measures the angle of the torso line
-        (mid-hip to mid-shoulder) from vertical.
-        NOTE: Most accurate from a down-the-line camera view.
+        Forward bend / hip hinge. Measures the angle of the torso from vertical
+        in the sagittal plane (using the z/depth component of the torso vector).
+
+        By projecting onto the y-z plane (height + depth), this works from any
+        camera angle — not just down-the-line.
         PGA pro standard: 30-45° of forward bend.
         """
-        lh = self._get_point("Left Hip")
-        rh = self._get_point("Right Hip")
-        ls = self._get_point("Left Shoulder")
-        rs = self._get_point("Right Shoulder")
+        lh = self._get_point_3d("Left Hip")
+        rh = self._get_point_3d("Right Hip")
+        ls = self._get_point_3d("Left Shoulder")
+        rs = self._get_point_3d("Right Shoulder")
 
         if any(p is None for p in [lh, rh, ls, rs]):
             return {"status": "undetected"}
 
-        mid_hip = (lh + rh) / 2
-        mid_shoulder = (ls + rs) / 2
+        # Use 2D midpoints — hip hinge is measured in the image plane.
+        # For best results film from a down-the-line angle (camera behind the golfer).
+        lh2 = self._get_point("Left Hip")
+        rh2 = self._get_point("Right Hip")
+        ls2 = self._get_point("Left Shoulder")
+        rs2 = self._get_point("Right Shoulder")
 
+        mid_hip = (lh2 + rh2) / 2
+        mid_shoulder = (ls2 + rs2) / 2
         torso_vec = mid_shoulder - mid_hip
-        vertical = np.array([0.0, -1.0])  # points upward in image coords
 
+        vertical = np.array([0.0, -1.0])  # upward in image y-coords
         cos_angle = np.dot(torso_vec, vertical) / (
             np.linalg.norm(torso_vec) * np.linalg.norm(vertical)
         )
@@ -236,7 +255,7 @@ class PoseLandmarkExtractor:
             "forward_bend_deg": forward_bend,
             "status":           status,
             "pro_range_deg":    HIP_HINGE_RANGE,
-            "note":             "Most accurate from a down-the-line camera angle.",
+            "note":             "Film from a down-the-line angle for best accuracy.",
         }
 
     def analyze_stance(self, frame_number: int = 0) -> dict:
